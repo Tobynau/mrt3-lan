@@ -1,0 +1,17 @@
+[Unit]
+Description=MRT3 streaming server
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/magenta/server
+# One hardware queue: on AMD, switching between queues stalled for about 40 ms per frame
+Environment=GPU_MAX_HW_QUEUES=1 XLA_PYTHON_CLIENT_MEM_FRACTION=0.5 TF_CPP_MIN_LOG_LEVEL=2
+# Folder that contains magenta-rt-v3/ (checkpoints and resources)
+Environment=HOME=/root MAGENTA_HOME=/opt/magenta/home
+ExecStart=/opt/magenta/.venv/bin/python server.py
+Restart=on-failure
+RestartSec=3
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
