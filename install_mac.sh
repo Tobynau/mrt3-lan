@@ -3,6 +3,18 @@
 #   curl -fsSL http://SERVER:8765/install_mac.sh | bash -s SERVER        (SERVER or SERVER:PORT)
 set -euo pipefail
 
+# Closes a copy that is already running; otherwise opening the new one would only bring back the old page.
+close_running() {
+    local url pid i
+    url=$(cat "$HOME/.mrt3_client.url" 2>/dev/null) || return 0
+    [[ $url =~ ^http://127\.0\.0\.1:([0-9]+)/$ ]] || return 0
+    [ "$(curl -fs -m 2 "${url}ping" || true)" = mrt3-client ] || return 0
+    pid=$(lsof -nP -t -iTCP:"${BASH_REMATCH[1]}" -sTCP:LISTEN || true); [ -n "$pid" ] || return 0
+    echo "Closing the copy that is running..."; kill $pid || true
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do curl -fs -m 1 "${url}ping" >/dev/null || break; sleep .3; done
+    sleep 4                                                  # the app itself notices and quits
+}
+
 main() {
     local server=${1:-} app="$HOME/Applications/MRT3 Client.app" uv="" tmp res plist
     [[ $server =~ ^[A-Za-z0-9._-]+(:[0-9]+)?$ ]] || { echo "Give the server's address: ... | bash -s SERVER" >&2; exit 1; }
@@ -70,10 +82,10 @@ LAUNCH
     set_key NSLocalNetworkUsageDescription -string "MRT3 Client exchanges audio with your server on this network."
     codesign --force --sign - "$tmp/MRT3 Client.app"        # the edits above undid osacompile's signature
 
+    close_running
     mkdir -p "$HOME/Applications"; rm -rf "$app"; mv "$tmp/MRT3 Client.app" "$app"
-    echo "Installed: $app
-Open it from Finder or with:  open \"$app\"
-If an older copy is running, press Quit on its page first. Allow the microphone and local network when macOS asks."
+    echo "Installed: $app"
+    open "$app" && echo "Opening it now. Allow the microphone and local network if macOS asks."
 }
 
 main "$@"

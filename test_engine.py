@@ -13,8 +13,8 @@ _f = np.fft.rfft(rng.standard_normal(SR * 40)); _f[int(3000 * 40):] = 0; NOISE =
 TONE = (.3 * np.sin(2 * np.pi * 220 * np.arange(SR * 40) / SR)).astype("f4")
 
 
-def run(secs=10, bin=256, bout=256, ppm_in=0, ppm_out=0, chans=2, src=NOISE, server={}, settings={}, at={}, drops=(), jit=0, ts_jit=0):
-    """at: {second: fn(engine, server_box)}; drops: (second, length) of input that never arrives; jit: ms of callback lateness."""
+def run(secs=10, bin=256, bout=256, ppm_in=0, ppm_out=0, chans=2, src=NOISE, server={}, settings={}, at={}, drops=(), jit=0, ts_jit=0, leak=0):
+    """at: {second: fn(engine, server_box)}; drops: (second, length) of input that never arrives; leak: how much of the output the microphone hears, 10 ms later; jit: ms of callback lateness."""
     box = [FakeServer(**server)]; s = dict(c.DEFAULTS, **settings); e = c.Engine("127.0.0.1", box[0].port, s)
     t = time.time()
     while not (e.stats()["connected"] and (e.stats()["ready"] or e.stats()["busy"])) and time.time() - t < 10: time.sleep(.05)
@@ -26,6 +26,9 @@ def run(secs=10, bin=256, bout=256, ppm_in=0, ppm_out=0, chans=2, src=NOISE, ser
             t0 = i * bin / fi; x = played[i * bin:(i + 1) * bin]
             if any(a <= t0 < a + d for a, d in drops): continue
             time.sleep(max(0, base + t0 + bin / fi + .003 + r.random() * jit / 1e3 - time.monotonic()))
+            if leak:
+                heard = np.concatenate(out[-60:]) if out else np.zeros((0, 2)); j = i * bin - 480 - max(0, len(out) - 60) * bout + np.arange(bin); ok = (j >= 0) & (j < len(heard))
+                x = x.copy(); x[ok] += leak * heard[j[ok], 0]
             k = time.perf_counter(); e.on_input(np.repeat(x[:, None], chans, 1), base + t0 + (r.random() - .5) * ts_jit / 1e3); cost["in"].append(time.perf_counter() - k)
     def spk():
         for i in range(int(secs * fo / bout)):
@@ -90,7 +93,14 @@ def through():
     on = lambda v: (lambda e, b: e.s.update(through=v)); y, st = run(9, src=TONE, at={3: on(True), 5: on(False), 6: on(True), 7: on(False)})
     check("through: no clicks", click(y, 2, 8.9) < .012 and silent(y, 2, 8.9) < 1, f"largest step {click(y, 2, 8.9):.5f}")
 def nudge():
-    y, st = run(9, settings={}, at={4: lambda e, b: e.s.update(nudge=50)}); v = lag(y, 2)[0], lag(y, 6)[0]; check("nudge +50 plays earlier", abs(v[0] - 240) < .5 and abs(v[1] - 190) < .5, f"{v[0]:.2f} -> {v[1]:.2f} ms")
+    y, st = run(9, settings={}, at={4: lambda e, b: e.s.update(nudge=-50)}); v = lag(y, 2)[0], lag(y, 6)[0]; check("nudge -50 plays earlier", abs(v[0] - 240) < .5 and abs(v[1] - 190) < .5, f"{v[0]:.2f} -> {v[1]:.2f} ms")
+def echo():
+    def left(y, a, b):                                            # what is heard besides the one wanted copy, in dB below it
+        i, j = int(a * SR), int(b * SR); w = np.interp(np.arange(i, j) - .24 * SR, np.arange(len(NOISE)), NOISE); return 20 * np.log10(np.std(w) / np.std(y[i:j] - w))
+    # 240 ms of path is 1440 unknowns in this 3 kHz noise; 10 s of it gives 60000 samples, so about 16 dB is the most any such filter can reach.
+    off, st = run(16, leak=.5); on, so = run(16, leak=.5, settings={"echo": True}); clean, sc = run(12, settings={"echo": True})
+    check("speaker leak cancelled", left(on, 12, 15) > max(11, left(off, 12, 15) + 6), f"own sound left, dB down: off {left(off, 12, 15):.1f}, on {left(on, 12, 15):.1f}; cost us in {so['cost']['in']}")
+    check("no leak: input unharmed", left(clean, 8, 11) > 13, f"error {left(clean, 8, 11):.1f} dB down")
 def mono(): aligned("mono input", *run(6, chans=1), (2, 4))
 def sessions():
     new = lambda e, b: e.start_session()
@@ -107,7 +117,7 @@ def sessions():
 
 
 if __name__ == "__main__":
-    cases = [blocks, drift, loss, jitter, late, server_restart, loading, dropouts, through, nudge, mono, sessions]
+    cases = [blocks, drift, loss, jitter, late, server_restart, loading, dropouts, through, nudge, echo, mono, sessions]
     for f in cases:
         if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]: f()
     print("FAILED: " + ", ".join(FAILED) if FAILED else "all passed"); sys.exit(bool(FAILED))
